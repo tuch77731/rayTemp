@@ -58,48 +58,95 @@ def get_aspheric_dz_dr(r: float, c: float, k: float, a4: float, a6: float, a8: f
     return dz_dr_conic + dz_dr_poly
 
 @wp.func
+def eval_aspheric_f(t: float, ray: Ray, z_surf: float, c: float, k: float, a4: float, a6: float, a8: float, a10: float, a12: float, a14: float, a16: float, a18: float, a20: float):
+    pos = ray.org + ray.dir * t
+    r_sq = pos[0]*pos[0] + pos[1]*pos[1]
+    z_asph = z_surf + get_aspheric_z(r_sq, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
+    return pos[2] - z_asph
+
+@wp.func
 def intersect_aspheric(ray: Ray, z_surf: float, radius: float, k: float, a4: float, a6: float, a8: float, a10: float, a12: float, a14: float, a16: float, a18: float, a20: float):
-    """使用 Newton-Raphson 迭代法計算射線與非球面的交點"""
+    """使用 Newton-Raphson 迭代法計算射線與非球面的交點，若失敗則回退至二分法"""
     if wp.abs(radius) < 1e-6:
         return -1.0
         
     c = 1.0 / radius
     
+    # 1. 嘗試 Newton 法
     # 初始猜測值：與頂點切平面的交點
     t = (z_surf - ray.org[2]) / ray.dir[2]
     
     if t < 0.0:
-        # 嘗試與球面的交點作為初始值
         center = wp.vec3(0.0, 0.0, z_surf + radius)
         t_sphere = intersect_sphere(ray, center, radius)
         if t_sphere > 0.0:
             t = t_sphere
-        else:
-            return -1.0
 
-    # Newton 迭代
+    newton_success = int(0)
     for iter in range(10):
         pos = ray.org + ray.dir * t
         r_sq = pos[0]*pos[0] + pos[1]*pos[1]
         z_asph = z_surf + get_aspheric_z(r_sq, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
         
         f = pos[2] - z_asph
-        
-        # 計算 df/dt
+        if wp.abs(f) < 1e-7:
+            newton_success = 1
+            break
+            
         r = wp.sqrt(r_sq)
         dz_dr = get_aspheric_dz_dr(r, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
-        
-        # dr/dt = d(sqrt(x^2+y^2))/dt = (x*dx/dt + y*dy/dt) / r
         dr_dt = (pos[0] * ray.dir[0] + pos[1] * ray.dir[1]) / (r + 1e-9)
         df_dt = ray.dir[2] - dz_dr * dr_dt
         
         dt = f / (df_dt + 1e-9)
         t = t - dt
         
-        if wp.abs(f) < 1e-7:
-            return t
+        if wp.abs(t) > 1e4 or wp.isnan(t):
+            break
+
+    if newton_success == 1:
+        return t
+
+    # 2. Newton 失敗，嘗試二分法 (Fallback)
+    t_base = (z_surf - ray.org[2]) / ray.dir[2]
+    f0 = eval_aspheric_f(t_base, ray, z_surf, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
+    
+    t0 = t_base
+    t1 = t_base
+    found_bracket = int(0)
+    search_steps = 10
+    step_size = 1.0 
+    
+    for j in range(1, search_steps + 1):
+        t_try = t_base + float(j) * step_size
+        f_try = eval_aspheric_f(t_try, ray, z_surf, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
+        if f0 * f_try < 0.0:
+            t0 = t_base
+            t1 = t_try
+            found_bracket = 1
+            break
+        t_try = t_base - float(j) * step_size
+        f_try = eval_aspheric_f(t_try, ray, z_surf, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
+        if f0 * f_try < 0.0:
+            t0 = t_base
+            t1 = t_try
+            found_bracket = 1
+            break
             
-    return t
+    if found_bracket == 1:
+        for i in range(30):
+            tm = 0.5 * (t0 + t1)
+            fm = eval_aspheric_f(tm, ray, z_surf, c, k, a4, a6, a8, a10, a12, a14, a16, a18, a20)
+            if wp.abs(fm) < 1e-7:
+                return tm
+            if f0 * fm < 0.0:
+                t1 = tm
+            else:
+                t0 = tm
+                f0 = fm
+        return 0.5 * (t0 + t1)
+            
+    return -1.0
 
 @wp.func
 def get_aspheric_normal(pos: wp.vec3, z_surf: float, radius: float, k: float, a4: float, a6: float, a8: float, a10: float, a12: float, a14: float, a16: float, a18: float, a20: float):
